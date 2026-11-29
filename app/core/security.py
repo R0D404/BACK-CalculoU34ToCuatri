@@ -6,11 +6,13 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.database import get_db
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/token")
 
 
 class RoleEnum(str, Enum):
@@ -19,6 +21,15 @@ class RoleEnum(str, Enum):
     ANALYST = "analyst"          # Analista Hidrológico
     PRODUCER = "producer"        # Productor Agrícola
     VIEWER = "viewer"            # Usuario de Consulta
+
+
+ALL_ROLES = (
+    RoleEnum.ADMIN,
+    RoleEnum.TECHNICIAN,
+    RoleEnum.ANALYST,
+    RoleEnum.PRODUCER,
+    RoleEnum.VIEWER,
+)
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
@@ -49,16 +60,52 @@ def decode_access_token(token: str) -> dict:
         )
 
 
+def get_current_user(
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+):
+    """Obtiene el usuario autenticado activo desde la base de datos."""
+    from app.models.user import User
+
+    payload = decode_access_token(token)
+    user_id = payload.get("user_id")
+    email = payload.get("sub")
+
+    if user_id is None and email is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Credenciales de token inválidas",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    query = db.query(User)
+    user = query.filter(User.id == user_id).first() if user_id else query.filter(User.email == email).first()
+
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Usuario no encontrado",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Usuario inactivo",
+        )
+    return user
+
+
 def require_roles(*allowed_roles: RoleEnum):
     """Dependencia RBAC para restringir endpoints por perfil de usuario."""
-    def role_checker(token: str = Depends(oauth2_scheme)) -> dict:
-        payload = decode_access_token(token)
-        user_role = payload.get("role")
-        if user_role not in [r.value for r in allowed_roles]:
+    allowed_values = {r.value for r in allowed_roles}
+
+    def role_checker(current_user=Depends(get_current_user)):
+        user_role = current_user.role.value if isinstance(current_user.role, RoleEnum) else str(current_user.role)
+        if user_role not in allowed_values:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="No tiene permisos suficientes para esta operación",
             )
-        return payload
+        return current_user
 
     return role_checker
