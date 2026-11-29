@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+ENV/
+
+# Environment
+.env
+.env.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# Testing & coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Local data / uploads / generated reports
+data/
+uploads/
+*.tif
+*.tiff
+*.pdf
+*.xlsx
