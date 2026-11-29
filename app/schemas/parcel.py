@@ -1,38 +1,139 @@
+from datetime import datetime
 from typing import Any, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.common import DataSourceType, ResponseMetadata
 
 
+def _validate_geojson_polygon(geom: dict[str, Any]) -> dict[str, Any]:
+    if not isinstance(geom, dict):
+        raise ValueError("La geometría debe ser un objeto GeoJSON.")
+    if geom.get("type") != "Polygon":
+        raise ValueError("La geometría debe ser de tipo GeoJSON 'Polygon'.")
+    coords = geom.get("coordinates")
+    if not isinstance(coords, list) or not coords or not isinstance(coords[0], list):
+        raise ValueError("El polígono GeoJSON debe incluir coordenadas válidas.")
+    exterior_ring = coords[0]
+    if len(exterior_ring) < 4:
+        raise ValueError("Un anillo poligonal válido requiere al menos 4 vértices.")
+    if exterior_ring[0] != exterior_ring[-1]:
+        raise ValueError("El polígono GeoJSON debe estar cerrado (primer y último vértice iguales).")
+    for pt in exterior_ring:
+        if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+            raise ValueError("Cada coordenada debe contener [longitud, latitud].")
+        lon, lat = pt[0], pt[1]
+        if not (-180.0 <= float(lon) <= 180.0 and -90.0 <= float(lat) <= 90.0):
+            raise ValueError(f"Coordenada fuera de rango WGS84: [{lon}, {lat}].")
+    return geom
+
+
 class ParcelCreate(BaseModel):
-    name: str
+    name: str = Field(..., min_length=1, max_length=255)
     description: Optional[str] = None
-    geojson_geometry: dict[str, Any]  # GeoJSON Polygon (EPSG:4326)
+    owner_id: Optional[int] = None
+    geojson_geometry: dict[str, Any]
+
+    @field_validator("geojson_geometry")
+    @classmethod
+    def check_polygon(cls, v: dict[str, Any]) -> dict[str, Any]:
+        return _validate_geojson_polygon(v)
+
+
+class ParcelUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=255)
+    description: Optional[str] = None
+    owner_id: Optional[int] = None
+    geojson_geometry: Optional[dict[str, Any]] = None
+
+    @field_validator("geojson_geometry")
+    @classmethod
+    def check_polygon(cls, v: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+        if v is not None:
+            return _validate_geojson_polygon(v)
+        return v
 
 
 class ParcelOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     name: str
     description: Optional[str] = None
+    owner_id: Optional[int] = None
     area_ha: Optional[float] = None
-    metadata: ResponseMetadata = ResponseMetadata(source_type=DataSourceType.MEASURED)
+    geometry: Optional[dict[str, Any]] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+    metadata: ResponseMetadata = ResponseMetadata(
+        source_type=DataSourceType.MEASURED,
+        notes="Superficie calculada espacialmente en PostGIS (ST_Area).",
+    )
 
-    class Config:
-        from_attributes = True
+
+class AdjacentParcelOut(BaseModel):
+    parcel_id: int
+    name: str
+    area_ha: Optional[float] = None
+    intersection_type: str
+    geometry: Optional[dict[str, Any]] = None
+
+
+class AdjacentRunoffResponse(BaseModel):
+    parcel_id: int
+    parcel_name: str
+    adjacent_count: int
+    has_adjacent_runoff_risk: bool
+    adjacent_parcels: list[AdjacentParcelOut]
+    metadata: ResponseMetadata = ResponseMetadata(
+        source_type=DataSourceType.MEASURED,
+        notes="Detección espacial de colindancia mediante PostGIS ST_Intersects.",
+    )
 
 
 class SoilCropCreate(BaseModel):
+    soil_texture: str = Field(..., min_length=2, max_length=100)
+    infiltration_rate_mm_h: Optional[float] = Field(None, ge=0.0)
+    crop_type: str = Field(..., min_length=2, max_length=100)
+    agricultural_practice: Optional[str] = Field(None, max_length=150)
+    curve_number: Optional[int] = Field(None, ge=30, le=100)
+    runoff_coeff_c: Optional[float] = Field(None, ge=0.0, le=1.0)
+
+
+class SoilCropUpdate(BaseModel):
+    soil_texture: Optional[str] = Field(None, min_length=2, max_length=100)
+    infiltration_rate_mm_h: Optional[float] = Field(None, ge=0.0)
+    crop_type: Optional[str] = Field(None, min_length=2, max_length=100)
+    agricultural_practice: Optional[str] = Field(None, max_length=150)
+    curve_number: Optional[int] = Field(None, ge=30, le=100)
+    runoff_coeff_c: Optional[float] = Field(None, ge=0.0, le=1.0)
+
+
+class SoilCropOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    parcel_id: int
     soil_texture: str
     infiltration_rate_mm_h: Optional[float] = None
     crop_type: str
     agricultural_practice: Optional[str] = None
-    curve_number: int = Field(..., ge=30, le=100)
-    runoff_coeff_c: Optional[float] = Field(None, ge=0.0, le=1.0)
+    curve_number: int
+    runoff_coeff_c: Optional[float] = None
+    created_at: Optional[datetime] = None
 
 
-class SoilCropOut(SoilCropCreate):
+class ParcelHistoryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     parcel_id: int
+    changed_by_id: Optional[int] = None
+    change_summary: str
+    created_at: datetime
 
-    class Config:
-        from_attributes = True
+
+class ParcelImportResult(BaseModel):
+    total_processed: int
+    imported_count: int
+    errors: list[str]
+    imported_ids: list[int]

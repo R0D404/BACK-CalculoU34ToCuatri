@@ -1,38 +1,347 @@
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+import io
+from datetime import datetime
+from typing import Optional
 
-from app.core.security import RoleEnum, require_roles
-from app.schemas.rainfall import RainfallEventCreate, RainfallEventOut, StationCreate, StationOut
+import pandas as pd
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi.responses import StreamingResponse
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.security import ALL_ROLES, RoleEnum, require_roles
+from app.models.rainfall import RainfallEvent, WeatherStation
+from app.schemas.rainfall import (
+    BulkImportError,
+    BulkImportResult,
+    RainfallEventCreate,
+    RainfallEventOut,
+    StationCreate,
+    StationOut,
+    StationUpdate,
+)
 
 router = APIRouter()
+
+
+def _station_to_out(db: Session, station: WeatherStation) -> StationOut:
+    lon = None
+    lat = None
+    if station.location is not None:
+        coords = db.query(
+            func.ST_X(station.location).label("lon"),
+            func.ST_Y(station.location).label("lat"),
+        ).first()
+        if coords:
+            lon = coords.lon
+            lat = coords.lat
+    return StationOut(
+        id=station.id,
+        name=station.name,
+        code=station.code,
+        longitude=lon,
+        latitude=lat,
+        created_at=station.created_at,
+    )
 
 
 @router.post(
     "/stations",
     response_model=StationOut,
+    status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_roles(RoleEnum.ADMIN, RoleEnum.TECHNICIAN))],
     summary="Registrar estación meteorológica",
 )
-def create_station(station_in: StationCreate):
-    """RF-04: Gestión de estaciones meteorológicas."""
-    raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Por implementar (Dev 1)")
+def create_station(station_in: StationCreate, db: Session = Depends(get_db)):
+    """RF-04: Gestión de estaciones meteorológicas con coordenada espacial PostGIS."""
+    existing = db.query(WeatherStation).filter(WeatherStation.code == station_in.code).first()
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Ya existe una estación con el código '{station_in.code}'",
+        )
+
+    geom = None
+    if station_in.longitude is not None and station_in.latitude is not None:
+        geom = func.ST_SetSRID(func.ST_MakePoint(station_in.longitude, station_in.latitude), 4326)
+
+    station = WeatherStation(name=station_in.name, code=station_in.code, location=geom)
+    db.add(station)
+    db.commit()
+    db.refresh(station)
+    return _station_to_out(db, station)
+
+
+@router.get(
+    "/stations",
+    response_model=list[StationOut],
+    dependencies=[Depends(require_roles(*ALL_ROLES))],
+    summary="Listar estaciones meteorológicas",
+)
+def list_stations(
+    skip: int = Query(0, ge=0),
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    stations = db.query(WeatherStation).order_by(WeatherStation.id.asc()).offset(skip).limit(limit).all()
+    return [_station_to_out(db, st) for st in stations]
+
+
+@router.get(
+    "/stations/{station_id}",
+    response_model=StationOut,
+    dependencies=[Depends(require_roles(*ALL_ROLES))],
+    summary="Obtener estación meteorológica",
+)
+def get_station(station_id: int, db: Session = Depends(get_db)):
+    station = db.query(WeatherStation).filter(WeatherStation.id == station_id).first()
+    if not station:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Estación no encontrada")
+    return _station_to_out(db, station)
+
+
+@router.put(
+    "/stations/{station_id}",
+    response_model=StationOut,
+    dependencies=[Depends(require_roles(RoleEnum.ADMIN, RoleEnum.TECHNICIAN))],
+    summary="Actualizar estación meteorológica",
+)
+def update_station(station_id: int, station_in: StationUpdate, db: Session = Depends(get_db)):
+    station = db.query(WeatherStation).filter(WeatherStation.id == station_id).first()
+    if not station:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Estación no encontrada")
+
+    if station_in.name is not None:
+        station.name = station_in.name
+    if station_in.longitude is not None and station_in.latitude is not None:
+        station.location = func.ST_SetSRID(func.ST_MakePoint(station_in.longitude, station_in.latitude), 4326)
+
+    db.commit()
+    db.refresh(station)
+    return _station_to_out(db, station)
+
+
+@router.delete(
+    "/stations/{station_id}",
+    dependencies=[Depends(require_roles(RoleEnum.ADMIN, RoleEnum.TECHNICIAN))],
+    summary="Eliminar estación meteorológica",
+)
+def delete_station(station_id: int, db: Session = Depends(get_db)):
+    station = db.query(WeatherStation).filter(WeatherStation.id == station_id).first()
+    if not station:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Estación no encontrada")
+    db.delete(station)
+    db.commit()
+    return {"message": f"Estación {station_id} eliminada correctamente"}
 
 
 @router.post(
     "/events",
     response_model=RainfallEventOut,
+    status_code=status.HTTP_201_CREATED,
     dependencies=[Depends(require_roles(RoleEnum.ADMIN, RoleEnum.TECHNICIAN))],
     summary="Registrar evento de lluvia manual",
 )
-def create_rainfall_event(event_in: RainfallEventCreate):
+def create_rainfall_event(event_in: RainfallEventCreate, db: Session = Depends(get_db)):
     """RF-04: Captura manual de eventos de lluvia (mm, mm/h, duración)."""
-    raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Por implementar (Dev 1)")
+    station = db.query(WeatherStation).filter(WeatherStation.id == event_in.station_id).first()
+    if not station:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Estación meteorológica no encontrada")
+
+    event = RainfallEvent(
+        station_id=event_in.station_id,
+        recorded_at=event_in.recorded_at,
+        precipitation_mm=event_in.precipitation_mm,
+        intensity_mm_h=event_in.intensity_mm_h,
+        duration_min=event_in.duration_min,
+        scenario_tag=event_in.scenario_tag,
+    )
+    db.add(event)
+    db.commit()
+    db.refresh(event)
+    return event
+
+
+@router.get(
+    "/events",
+    response_model=list[RainfallEventOut],
+    dependencies=[Depends(require_roles(*ALL_ROLES))],
+    summary="Listar y filtrar eventos de lluvia",
+)
+def list_rainfall_events(
+    station_id: Optional[int] = Query(None),
+    scenario_tag: Optional[str] = Query(None),
+    start_date: Optional[datetime] = Query(None),
+    end_date: Optional[datetime] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(200, ge=1, le=1000),
+    db: Session = Depends(get_db),
+):
+    query = db.query(RainfallEvent)
+    if station_id is not None:
+        query = query.filter(RainfallEvent.station_id == station_id)
+    if scenario_tag is not None:
+        query = query.filter(RainfallEvent.scenario_tag == scenario_tag)
+    if start_date is not None:
+        query = query.filter(RainfallEvent.recorded_at >= start_date)
+    if end_date is not None:
+        query = query.filter(RainfallEvent.recorded_at <= end_date)
+
+    return (
+        query.order_by(RainfallEvent.recorded_at.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+
+
+@router.get(
+    "/events/template",
+    dependencies=[Depends(require_roles(*ALL_ROLES))],
+    summary="Descargar plantilla CSV para carga masiva de lluvias",
+)
+def download_rainfall_template():
+    sample = (
+        "station_code,recorded_at,precipitation_mm,intensity_mm_h,duration_min,scenario_tag\n"
+        "EST-001,2026-06-15T14:30:00Z,45.2,22.6,120,media\n"
+        "EST-001,2026-06-20T18:00:00Z,82.0,41.0,120,alta\n"
+    )
+    return StreamingResponse(
+        io.BytesIO(sample.encode("utf-8")),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=plantilla_lluvias.csv"},
+    )
 
 
 @router.post(
     "/events/bulk-import",
+    response_model=BulkImportResult,
     dependencies=[Depends(require_roles(RoleEnum.ADMIN, RoleEnum.TECHNICIAN))],
     summary="Carga masiva de precipitaciones (CSV/Excel)",
 )
-def bulk_import_rainfall(file: UploadFile = File(...)):
-    """RF-04: Ingesta masiva con Pandas/OpenPyXL."""
-    raise HTTPException(status_code=status.HTTP_501_NOT_IMPLEMENTED, detail="Por implementar (Dev 1)")
+async def bulk_import_rainfall(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    """RF-04: Ingesta masiva con Pandas y OpenPyXL desde CSV o Excel (.xlsx/.xls)."""
+    filename = (file.filename or "").lower()
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="El archivo está vacío")
+
+    try:
+        if filename.endswith(".csv"):
+            df = pd.read_csv(io.BytesIO(raw))
+        elif filename.endswith((".xlsx", ".xls")):
+            df = pd.read_excel(io.BytesIO(raw))
+        else:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Formato no soportado. Use archivos .csv, .xlsx o .xls",
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Error al leer el archivo: {exc}")
+
+    df.columns = [str(c).strip().lower() for c in df.columns]
+    if "recorded_at" not in df.columns or "precipitation_mm" not in df.columns:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El archivo debe incluir las columnas 'recorded_at', 'precipitation_mm' y ('station_id' o 'station_code').",
+        )
+    if "station_id" not in df.columns and "station_code" not in df.columns:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="El archivo debe incluir 'station_id' o 'station_code'.",
+        )
+
+    stations_by_id = {st.id: st for st in db.query(WeatherStation).all()}
+    stations_by_code = {st.code: st for st in stations_by_id.values()}
+
+    errors: list[BulkImportError] = []
+    inserted_count = 0
+
+    for idx, row in df.iterrows():
+        row_num = int(idx) + 2  # +1 header, +1 base-1
+        try:
+            station_id = None
+            if "station_id" in df.columns and not pd.isna(row.get("station_id")):
+                sid = int(row["station_id"])
+                if sid in stations_by_id:
+                    station_id = sid
+            if station_id is None and "station_code" in df.columns and not pd.isna(row.get("station_code")):
+                scode = str(row["station_code"]).strip()
+                if scode in stations_by_code:
+                    station_id = stations_by_code[scode].id
+            if station_id is None:
+                raise ValueError("Estación meteorológica no encontrada (station_id / station_code inválido).")
+
+            recorded_at = pd.to_datetime(row["recorded_at"], utc=True).to_pydatetime()
+            precip = float(row["precipitation_mm"])
+            if precip < 0:
+                raise ValueError("precipitation_mm debe ser >= 0.")
+
+            intensity = None
+            if "intensity_mm_h" in df.columns and not pd.isna(row.get("intensity_mm_h")):
+                intensity = float(row["intensity_mm_h"])
+                if intensity < 0:
+                    raise ValueError("intensity_mm_h debe ser >= 0.")
+
+            duration = None
+            if "duration_min" in df.columns and not pd.isna(row.get("duration_min")):
+                duration = float(row["duration_min"])
+                if duration < 0:
+                    raise ValueError("duration_min debe ser >= 0.")
+
+            scenario_tag = None
+            if "scenario_tag" in df.columns and not pd.isna(row.get("scenario_tag")):
+                scenario_tag = str(row["scenario_tag"]).strip()[:50]
+
+            db.add(
+                RainfallEvent(
+                    station_id=station_id,
+                    recorded_at=recorded_at,
+                    precipitation_mm=precip,
+                    intensity_mm_h=intensity,
+                    duration_min=duration,
+                    scenario_tag=scenario_tag,
+                )
+            )
+            inserted_count += 1
+        except Exception as exc:
+            errors.append(BulkImportError(row=row_num, detail=str(exc)))
+
+    if inserted_count > 0:
+        db.commit()
+
+    return BulkImportResult(
+        total_rows=len(df),
+        inserted_count=inserted_count,
+        error_count=len(errors),
+        errors=errors,
+    )
+
+
+@router.get(
+    "/events/{event_id}",
+    response_model=RainfallEventOut,
+    dependencies=[Depends(require_roles(*ALL_ROLES))],
+    summary="Obtener detalle de evento de lluvia",
+)
+def get_rainfall_event(event_id: int, db: Session = Depends(get_db)):
+    event = db.query(RainfallEvent).filter(RainfallEvent.id == event_id).first()
+    if not event:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evento de lluvia no encontrado")
+    return event
+
+
+@router.delete(
+    "/events/{event_id}",
+    dependencies=[Depends(require_roles(RoleEnum.ADMIN, RoleEnum.TECHNICIAN))],
+    summary="Eliminar evento de lluvia",
+)
+def delete_rainfall_event(event_id: int, db: Session = Depends(get_db)):
+    event = db.query(RainfallEvent).filter(RainfallEvent.id == event_id).first()
+    if not event:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evento de lluvia no encontrado")
+    db.delete(event)
+    db.commit()
+    return {"message": f"Evento de lluvia {event_id} eliminado correctamente"}

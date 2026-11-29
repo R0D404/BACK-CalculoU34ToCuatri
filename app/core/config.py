@@ -13,6 +13,16 @@ class Settings(BaseSettings):
 
     BACKEND_CORS_ORIGINS: list[str] = ["http://localhost:5173", "http://localhost:3000"]
 
+    # Usuario Administrador inicial (semilla)
+    FIRST_SUPERUSER_EMAIL: str = "admin@escurrimiento.local"
+    FIRST_SUPERUSER_PASSWORD: str = "Admin1234!"
+    FIRST_SUPERUSER_NAME: str = "Administrador Principal"
+
+    # Respaldos programados (RF-11)
+    BACKUP_DIR: str = "./backups"
+    ENABLE_SCHEDULED_BACKUPS: bool = False
+    BACKUP_INTERVAL_HOURS: int = 24
+
     class Config:
         env_file = ".env"
         case_sensitive = True

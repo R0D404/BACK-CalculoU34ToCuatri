@@ -1,7 +1,35 @@
 from app.schemas.common import DataSourceType, ResponseMetadata
-from app.schemas.auth import Token, LoginRequest, UserCreate, UserOut
-from app.schemas.parcel import ParcelCreate, ParcelOut, SoilCropCreate, SoilCropOut
-from app.schemas.rainfall import StationCreate, StationOut, RainfallEventCreate, RainfallEventOut
+from app.schemas.auth import (
+    BackupInfo,
+    BackupTriggerResponse,
+    LoginRequest,
+    Token,
+    UserCreate,
+    UserOut,
+    UserPasswordChange,
+    UserUpdate,
+)
+from app.schemas.parcel import (
+    AdjacentParcelOut,
+    AdjacentRunoffResponse,
+    ParcelCreate,
+    ParcelHistoryOut,
+    ParcelImportResult,
+    ParcelOut,
+    ParcelUpdate,
+    SoilCropCreate,
+    SoilCropOut,
+    SoilCropUpdate,
+)
+from app.schemas.rainfall import (
+    BulkImportError,
+    BulkImportResult,
+    RainfallEventCreate,
+    RainfallEventOut,
+    StationCreate,
+    StationOut,
+    StationUpdate,
+)
 from app.schemas.simulation import SimulationRequest, SimulationOut, TerrainMesh3D
 from app.schemas.report import ReportRequest, ScenarioComparisonRequest
 
@@ -11,15 +39,28 @@ __all__ = [
     "Token",
     "LoginRequest",
     "UserCreate",
+    "UserUpdate",
+    "UserPasswordChange",
     "UserOut",
+    "BackupInfo",
+    "BackupTriggerResponse",
     "ParcelCreate",
+    "ParcelUpdate",
     "ParcelOut",
+    "ParcelImportResult",
+    "AdjacentParcelOut",
+    "AdjacentRunoffResponse",
     "SoilCropCreate",
+    "SoilCropUpdate",
     "SoilCropOut",
+    "ParcelHistoryOut",
     "StationCreate",
+    "StationUpdate",
     "StationOut",
     "RainfallEventCreate",
     "RainfallEventOut",
+    "BulkImportError",
+    "BulkImportResult",
     "SimulationRequest",
     "SimulationOut",
     "TerrainMesh3D",
