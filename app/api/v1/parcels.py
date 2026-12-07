@@ -116,7 +116,10 @@ def _compute_postgis_area_ha(db: Session, geojson_str: str) -> float:
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="El polígono GeoJSON no es topológicamente válido (auto-intersección o anillo inválido).",
         )
-    area_m2 = db.query(func.ST_Area(cast(geom_expr, Geography))).scalar()
+    if db.bind is not None and db.bind.dialect.name == "sqlite":
+        area_m2 = db.query(func.ST_Area(geom_expr, 1)).scalar()
+    else:
+        area_m2 = db.query(func.ST_Area(cast(geom_expr, Geography))).scalar()
     return float(area_m2 or 0.0) / 10000.0
 
 

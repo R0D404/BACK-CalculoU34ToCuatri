@@ -1,13 +1,20 @@
 """Motor de hidrología espacial con PySheds (Dev 2)."""
 
+import os
 from typing import Any
 
 import numpy as np
-from pysheds.grid import Grid
+
+# Compatibilidad con NumPy >= 2.0 donde np.in1d fue deprecado/eliminado en favor de np.isin
+if not hasattr(np, "in1d"):
+    np.in1d = np.isin  # type: ignore[attr-defined]
 
 
 def compute_flow_accumulation(dem_path: str) -> dict[str, Any]:
     """Relleno de depresiones, dirección de flujo y acumulación de flujo con PySheds."""
+    os.environ.setdefault("NUMBA_DISABLE_JIT", "1")
+    from pysheds.grid import Grid
+
     grid = Grid.from_raster(dem_path)
     dem = grid.read_raster(dem_path)
 

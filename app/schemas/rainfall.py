@@ -1,6 +1,6 @@
 from datetime import datetime
-from typing import Optional
-from pydantic import BaseModel, ConfigDict, Field
+from typing import Any, Optional
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.common import DataSourceType, ResponseMetadata
 
@@ -54,6 +54,16 @@ class RainfallEventOut(BaseModel):
         source_type=DataSourceType.MEASURED,
         notes="Dato hidrometeorológico medido/registrado.",
     )
+
+    @field_validator("metadata", mode="before")
+    @classmethod
+    def ignore_sqlalchemy_metadata(cls, v: Any) -> ResponseMetadata:
+        if isinstance(v, (dict, ResponseMetadata)):
+            return v  # type: ignore[return-value]
+        return ResponseMetadata(
+            source_type=DataSourceType.MEASURED,
+            notes="Dato hidrometeorológico medido/registrado.",
+        )
 
 
 class BulkImportError(BaseModel):
