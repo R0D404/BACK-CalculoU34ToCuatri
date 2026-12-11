@@ -30,3 +30,6 @@ uploads/
 *.tiff
 *.pdf
 *.xlsx
+.vercel
+.env*.local
+*.zip

@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from geoalchemy2 import Geometry
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, JSON, String, Text
 from sqlalchemy.orm import relationship
 
 from app.core.database import Base
@@ -11,6 +11,11 @@ class Parcel(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(255), nullable=False, index=True)
+    reference_code = Column(String(64), nullable=True, index=True)
+    municipality = Column(String(150), nullable=True)
+    region = Column(String(150), nullable=True)
+    elevation_msl = Column(Float, nullable=True)
+    provenance = Column(String(30), nullable=True, default="measured")
     description = Column(Text, nullable=True)
     owner_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
     area_ha = Column(Float, nullable=True)  # Calculada vía PostGIS ST_Area
@@ -37,10 +42,15 @@ class SoilCrop(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     parcel_id = Column(Integer, ForeignKey("parcels.id", ondelete="CASCADE"), nullable=False, index=True)
+    soil_type = Column(String(150), nullable=True)
     soil_texture = Column(String(100), nullable=False)
     infiltration_rate_mm_h = Column(Float, nullable=True)
+    permeability = Column(String(100), nullable=True)
     crop_type = Column(String(100), nullable=False)
+    vegetative_cover_percent = Column(Float, nullable=True)
+    surface_conditions = Column(JSON, nullable=True)
     agricultural_practice = Column(String(150), nullable=True)
+    notes = Column(Text, nullable=True)
     curve_number = Column(Integer, nullable=False)  # CN in [30, 100]
     runoff_coeff_c = Column(Float, nullable=True)   # C para Método Racional
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

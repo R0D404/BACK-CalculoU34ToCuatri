@@ -1,7 +1,10 @@
+from pydantic import ConfigDict
 from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
+    model_config = ConfigDict(env_file=".env", case_sensitive=True)
+
     PROJECT_NAME: str = "Plataforma de Análisis de Escurrimiento Superficial"
     API_V1_STR: str = "/api/v1"
 
@@ -18,14 +21,13 @@ class Settings(BaseSettings):
     FIRST_SUPERUSER_PASSWORD: str = "Admin1234!"
     FIRST_SUPERUSER_NAME: str = "Administrador Principal"
 
+    # Acceso abierto sin pantalla de inicio de sesión
+    ALLOW_OPEN_ACCESS: bool = True
+
     # Respaldos programados (RF-11)
     BACKUP_DIR: str = "./backups"
     ENABLE_SCHEDULED_BACKUPS: bool = False
     BACKUP_INTERVAL_HOURS: int = 24
-
-    class Config:
-        env_file = ".env"
-        case_sensitive = True
 
 
 settings = Settings()

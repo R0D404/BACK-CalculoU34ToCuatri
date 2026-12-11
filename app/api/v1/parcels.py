@@ -9,9 +9,10 @@ from sqlalchemy import cast, func
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import ALL_ROLES, RoleEnum, get_current_user, require_roles
+from app.core.security import ALL_ROLES, RoleEnum, require_roles
 from app.models.parcel import Parcel, ParcelHistory, SoilCrop
 from app.models.user import User
+from app.schemas.common import DataSourceType, ResponseMetadata
 from app.schemas.parcel import (
     AdjacentParcelOut,
     AdjacentRunoffResponse,
@@ -32,6 +33,7 @@ SOIL_TEXTURE_BASE_CN: dict[str, int] = {
     "arenoso": 62,
     "franco arenoso": 68,
     "franco": 75,
+    "limoso": 78,
     "franco limoso": 78,
     "franco arcilloso": 82,
     "arcillo arenoso": 84,
@@ -94,17 +96,49 @@ def _get_parcel_or_404(db: Session, parcel_id: int, current_user: User) -> Parce
 
 
 def _parcel_to_out(db: Session, parcel: Parcel) -> ParcelOut:
-    geojson_str = db.query(func.ST_AsGeoJSON(parcel.geom)).scalar()
-    geometry = json.loads(geojson_str) if geojson_str else None
+    spatial = db.query(
+        func.ST_AsGeoJSON(parcel.geom).label("geojson"),
+        func.ST_X(func.ST_Centroid(parcel.geom)).label("cx"),
+        func.ST_Y(func.ST_Centroid(parcel.geom)).label("cy"),
+    ).first()
+    geometry = json.loads(spatial.geojson) if spatial and spatial.geojson else None
+    center = (
+        [round(float(spatial.cx), 6), round(float(spatial.cy), 6)]
+        if spatial and spatial.cx is not None and spatial.cy is not None
+        else None
+    )
+    latest_sc = (
+        db.query(SoilCrop)
+        .filter(SoilCrop.parcel_id == parcel.id)
+        .order_by(SoilCrop.id.desc())
+        .first()
+    )
+    owner_name = parcel.owner.full_name if parcel.owner else None
+    prov_val = (parcel.provenance or "measured").lower()
+    meta_source = (
+        DataSourceType.MODELED if prov_val in {"estimated", "modeled_estimate"} else DataSourceType.MEASURED
+    )
+
     return ParcelOut(
         id=parcel.id,
         name=parcel.name,
+        reference_code=parcel.reference_code or f"PARC-{parcel.id:03d}",
+        municipality=parcel.municipality,
+        region=parcel.region,
+        elevation_msl=parcel.elevation_msl,
         description=parcel.description,
         owner_id=parcel.owner_id,
+        owner_name=owner_name,
         area_ha=round(parcel.area_ha, 4) if parcel.area_ha is not None else None,
+        center=center,
         geometry=geometry,
+        latest_soil_crop=SoilCropOut.model_validate(latest_sc) if latest_sc else None,
         created_at=parcel.created_at,
         updated_at=parcel.updated_at,
+        metadata=ResponseMetadata(
+            source_type=meta_source,
+            notes="Superficie calculada espacialmente en PostGIS (ST_Area).",
+        ),
     )
 
 
@@ -166,6 +200,11 @@ def create_parcel(
 
     parcel = Parcel(
         name=parcel_in.name,
+        reference_code=parcel_in.reference_code,
+        municipality=parcel_in.municipality,
+        region=parcel_in.region,
+        elevation_msl=parcel_in.elevation_msl,
+        provenance=parcel_in.provenance or "measured",
         description=parcel_in.description,
         owner_id=parcel_in.owner_id,
         area_ha=area_ha,
@@ -236,6 +275,15 @@ def update_parcel(
     if parcel_in.name is not None and parcel_in.name != parcel.name:
         changes.append(f"nombre '{parcel.name}' -> '{parcel_in.name}'")
         parcel.name = parcel_in.name
+    if parcel_in.reference_code is not None:
+        parcel.reference_code = parcel_in.reference_code
+    if parcel_in.municipality is not None:
+        parcel.municipality = parcel_in.municipality
+    if parcel_in.region is not None:
+        parcel.region = parcel_in.region
+    if parcel_in.elevation_msl is not None:
+        parcel.elevation_msl = parcel_in.elevation_msl
+        changes.append(f"elevación -> {parcel_in.elevation_msl} m")
     if parcel_in.description is not None:
         parcel.description = parcel_in.description
         changes.append("descripción actualizada")
@@ -244,7 +292,7 @@ def update_parcel(
         if not owner:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Propietario no encontrado")
         parcel.owner_id = parcel_in.owner_id
-        changes.append(f"owner_id -> {parcel_in.owner_id}")
+        changes.append(f"productor asignado -> {owner.full_name}")
     if parcel_in.geojson_geometry is not None:
         geojson_str = json.dumps(parcel_in.geojson_geometry)
         area_ha = _compute_postgis_area_ha(db, geojson_str)
@@ -252,7 +300,9 @@ def update_parcel(
         parcel.geom = func.ST_SetSRID(func.ST_GeomFromGeoJSON(geojson_str), 4326)
         changes.append(f"geometría actualizada (nueva área: {area_ha:.4f} ha)")
 
-    if changes:
+    if parcel_in.reason:
+        _record_history(db, parcel.id, current_user.id, parcel_in.reason)
+    elif changes:
         _record_history(db, parcel.id, current_user.id, "Actualización: " + ", ".join(changes))
 
     db.commit()
@@ -436,12 +486,28 @@ def get_parcel_history(
 ):
     """RF-01 / RF-03: Historial de cambios sobre la parcela, suelos y cultivos."""
     _get_parcel_or_404(db, parcel_id, current_user)
-    return (
+    entries = (
         db.query(ParcelHistory)
         .filter(ParcelHistory.parcel_id == parcel_id)
         .order_by(ParcelHistory.created_at.desc())
         .all()
     )
+    return [
+        ParcelHistoryOut(
+            id=entry.id,
+            parcel_id=entry.parcel_id,
+            changed_by_id=entry.changed_by_id,
+            changed_by_name=entry.changed_by.full_name if entry.changed_by else None,
+            changed_by_role=(
+                entry.changed_by.role.value
+                if entry.changed_by and hasattr(entry.changed_by.role, "value")
+                else None
+            ),
+            change_summary=entry.change_summary,
+            created_at=entry.created_at,
+        )
+        for entry in entries
+    ]
 
 
 @router.post(
@@ -469,10 +535,15 @@ def add_soil_crop(
 
     soil_crop = SoilCrop(
         parcel_id=parcel_id,
+        soil_type=soil_in.soil_type,
         soil_texture=soil_in.soil_texture,
         infiltration_rate_mm_h=soil_in.infiltration_rate_mm_h,
+        permeability=soil_in.permeability,
         crop_type=soil_in.crop_type,
+        vegetative_cover_percent=soil_in.vegetative_cover_percent,
+        surface_conditions=soil_in.surface_conditions,
         agricultural_practice=soil_in.agricultural_practice,
+        notes=soil_in.notes,
         curve_number=cn,
         runoff_coeff_c=coeff_c,
     )
@@ -481,7 +552,7 @@ def add_soil_crop(
         db,
         parcel_id,
         current_user.id,
-        f"Suelo/cultivo agregado: textura '{soil_in.soil_texture}', cultivo '{soil_in.crop_type}', CN={cn}, C={coeff_c}.",
+        f"Suelo/cultivo actualizado: textura '{soil_in.soil_texture}', cultivo '{soil_in.crop_type}', CN={cn}, C={coeff_c}.",
     )
     db.commit()
     db.refresh(soil_crop)
@@ -528,14 +599,24 @@ def update_soil_crop(
     if not record:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Registro suelo/cultivo no encontrado")
 
+    if soil_in.soil_type is not None:
+        record.soil_type = soil_in.soil_type
     if soil_in.soil_texture is not None:
         record.soil_texture = soil_in.soil_texture
     if soil_in.infiltration_rate_mm_h is not None:
         record.infiltration_rate_mm_h = soil_in.infiltration_rate_mm_h
+    if soil_in.permeability is not None:
+        record.permeability = soil_in.permeability
     if soil_in.crop_type is not None:
         record.crop_type = soil_in.crop_type
+    if soil_in.vegetative_cover_percent is not None:
+        record.vegetative_cover_percent = soil_in.vegetative_cover_percent
+    if soil_in.surface_conditions is not None:
+        record.surface_conditions = soil_in.surface_conditions
     if soil_in.agricultural_practice is not None:
         record.agricultural_practice = soil_in.agricultural_practice
+    if soil_in.notes is not None:
+        record.notes = soil_in.notes
     if soil_in.curve_number is not None:
         record.curve_number = soil_in.curve_number
     if soil_in.runoff_coeff_c is not None:

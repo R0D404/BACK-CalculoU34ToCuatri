@@ -20,13 +20,15 @@ class LoginRequest(BaseModel):
 class UserCreate(BaseModel):
     email: EmailStr
     full_name: str = Field(..., min_length=2, max_length=255)
-    password: str = Field(..., min_length=6, max_length=128)
+    password: Optional[str] = Field("Temporal123!", min_length=6, max_length=128)
     role: RoleEnum = RoleEnum.VIEWER
+    department: Optional[str] = Field(None, max_length=255)
 
 
 class UserUpdate(BaseModel):
     full_name: Optional[str] = Field(None, min_length=2, max_length=255)
     role: Optional[RoleEnum] = None
+    department: Optional[str] = Field(None, max_length=255)
     is_active: Optional[bool] = None
 
 
@@ -42,7 +44,9 @@ class UserOut(BaseModel):
     email: EmailStr
     full_name: str
     role: RoleEnum
+    department: Optional[str] = None
     is_active: bool
+    last_login: Optional[datetime] = None
     created_at: Optional[datetime] = None
 
 

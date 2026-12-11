@@ -10,12 +10,14 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import ALL_ROLES, RoleEnum, require_roles
+from app.models.parcel import Parcel
 from app.models.rainfall import RainfallEvent, WeatherStation
 from app.schemas.rainfall import (
     BulkImportError,
     BulkImportResult,
     RainfallEventCreate,
     RainfallEventOut,
+    RainfallEventUpdate,
     StationCreate,
     StationOut,
     StationUpdate,
@@ -39,9 +41,33 @@ def _station_to_out(db: Session, station: WeatherStation) -> StationOut:
         id=station.id,
         name=station.name,
         code=station.code,
+        municipality=station.municipality,
+        state=station.state,
+        altitude_m=station.altitude_m,
+        is_active=station.is_active,
+        operator=station.operator,
+        description=station.description,
         longitude=lon,
         latitude=lat,
         created_at=station.created_at,
+    )
+
+
+def _event_to_out(event: RainfallEvent) -> RainfallEventOut:
+    return RainfallEventOut(
+        id=event.id,
+        station_id=event.station_id,
+        station_name=event.station.name if event.station else None,
+        parcel_id=event.parcel_id,
+        parcel_name=event.parcel.name if event.parcel else None,
+        recorded_at=event.recorded_at,
+        ended_at=event.ended_at,
+        precipitation_mm=event.precipitation_mm,
+        intensity_mm_h=event.intensity_mm_h,
+        duration_min=event.duration_min,
+        scenario_tag=event.scenario_tag,
+        notes=event.notes,
+        created_at=event.created_at,
     )
 
 
@@ -65,7 +91,17 @@ def create_station(station_in: StationCreate, db: Session = Depends(get_db)):
     if station_in.longitude is not None and station_in.latitude is not None:
         geom = func.ST_SetSRID(func.ST_MakePoint(station_in.longitude, station_in.latitude), 4326)
 
-    station = WeatherStation(name=station_in.name, code=station_in.code, location=geom)
+    station = WeatherStation(
+        name=station_in.name,
+        code=station_in.code,
+        municipality=station_in.municipality,
+        state=station_in.state,
+        altitude_m=station_in.altitude_m,
+        operator=station_in.operator,
+        description=station_in.description,
+        is_active=True,
+        location=geom,
+    )
     db.add(station)
     db.commit()
     db.refresh(station)
@@ -113,9 +149,39 @@ def update_station(station_id: int, station_in: StationUpdate, db: Session = Dep
 
     if station_in.name is not None:
         station.name = station_in.name
+    if station_in.code is not None:
+        station.code = station_in.code
+    if station_in.municipality is not None:
+        station.municipality = station_in.municipality
+    if station_in.state is not None:
+        station.state = station_in.state
+    if station_in.altitude_m is not None:
+        station.altitude_m = station_in.altitude_m
+    if station_in.operator is not None:
+        station.operator = station_in.operator
+    if station_in.description is not None:
+        station.description = station_in.description
+    if station_in.is_active is not None:
+        station.is_active = station_in.is_active
     if station_in.longitude is not None and station_in.latitude is not None:
         station.location = func.ST_SetSRID(func.ST_MakePoint(station_in.longitude, station_in.latitude), 4326)
 
+    db.commit()
+    db.refresh(station)
+    return _station_to_out(db, station)
+
+
+@router.patch(
+    "/stations/{station_id}/deactivate",
+    response_model=StationOut,
+    dependencies=[Depends(require_roles(RoleEnum.ADMIN, RoleEnum.TECHNICIAN))],
+    summary="Desactivar estación meteorológica",
+)
+def deactivate_station(station_id: int, db: Session = Depends(get_db)):
+    station = db.query(WeatherStation).filter(WeatherStation.id == station_id).first()
+    if not station:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Estación no encontrada")
+    station.is_active = False
     db.commit()
     db.refresh(station)
     return _station_to_out(db, station)
@@ -148,18 +214,30 @@ def create_rainfall_event(event_in: RainfallEventCreate, db: Session = Depends(g
     if not station:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Estación meteorológica no encontrada")
 
+    if event_in.parcel_id is not None:
+        parcel = db.query(Parcel).filter(Parcel.id == event_in.parcel_id).first()
+        if not parcel:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Parcela no encontrada")
+
+    duration_min = event_in.duration_min
+    if duration_min is None and event_in.ended_at is not None:
+        duration_min = max(0.0, (event_in.ended_at - event_in.recorded_at).total_seconds() / 60.0)
+
     event = RainfallEvent(
         station_id=event_in.station_id,
+        parcel_id=event_in.parcel_id,
         recorded_at=event_in.recorded_at,
+        ended_at=event_in.ended_at,
         precipitation_mm=event_in.precipitation_mm,
         intensity_mm_h=event_in.intensity_mm_h,
-        duration_min=event_in.duration_min,
+        duration_min=duration_min,
         scenario_tag=event_in.scenario_tag,
+        notes=event_in.notes,
     )
     db.add(event)
     db.commit()
     db.refresh(event)
-    return event
+    return _event_to_out(event)
 
 
 @router.get(
@@ -170,6 +248,7 @@ def create_rainfall_event(event_in: RainfallEventCreate, db: Session = Depends(g
 )
 def list_rainfall_events(
     station_id: Optional[int] = Query(None),
+    parcel_id: Optional[int] = Query(None),
     scenario_tag: Optional[str] = Query(None),
     start_date: Optional[datetime] = Query(None),
     end_date: Optional[datetime] = Query(None),
@@ -180,6 +259,8 @@ def list_rainfall_events(
     query = db.query(RainfallEvent)
     if station_id is not None:
         query = query.filter(RainfallEvent.station_id == station_id)
+    if parcel_id is not None:
+        query = query.filter(RainfallEvent.parcel_id == parcel_id)
     if scenario_tag is not None:
         query = query.filter(RainfallEvent.scenario_tag == scenario_tag)
     if start_date is not None:
@@ -187,12 +268,13 @@ def list_rainfall_events(
     if end_date is not None:
         query = query.filter(RainfallEvent.recorded_at <= end_date)
 
-    return (
+    events = (
         query.order_by(RainfallEvent.recorded_at.desc())
         .offset(skip)
         .limit(limit)
         .all()
     )
+    return [_event_to_out(ev) for ev in events]
 
 
 @router.get(
@@ -260,7 +342,7 @@ async def bulk_import_rainfall(file: UploadFile = File(...), db: Session = Depen
     inserted_count = 0
 
     for idx, row in df.iterrows():
-        row_num = int(idx) + 2  # +1 header, +1 base-1
+        row_num = int(idx) + 2
         try:
             station_id = None
             if "station_id" in df.columns and not pd.isna(row.get("station_id")):
@@ -275,6 +357,10 @@ async def bulk_import_rainfall(file: UploadFile = File(...), db: Session = Depen
                 raise ValueError("Estación meteorológica no encontrada (station_id / station_code inválido).")
 
             recorded_at = pd.to_datetime(row["recorded_at"], utc=True).to_pydatetime()
+            ended_at = None
+            if "ended_at" in df.columns and not pd.isna(row.get("ended_at")):
+                ended_at = pd.to_datetime(row["ended_at"], utc=True).to_pydatetime()
+
             precip = float(row["precipitation_mm"])
             if precip < 0:
                 raise ValueError("precipitation_mm debe ser >= 0.")
@@ -290,6 +376,8 @@ async def bulk_import_rainfall(file: UploadFile = File(...), db: Session = Depen
                 duration = float(row["duration_min"])
                 if duration < 0:
                     raise ValueError("duration_min debe ser >= 0.")
+            elif ended_at is not None:
+                duration = max(0.0, (ended_at - recorded_at).total_seconds() / 60.0)
 
             scenario_tag = None
             if "scenario_tag" in df.columns and not pd.isna(row.get("scenario_tag")):
@@ -299,6 +387,7 @@ async def bulk_import_rainfall(file: UploadFile = File(...), db: Session = Depen
                 RainfallEvent(
                     station_id=station_id,
                     recorded_at=recorded_at,
+                    ended_at=ended_at,
                     precipitation_mm=precip,
                     intensity_mm_h=intensity,
                     duration_min=duration,
@@ -330,7 +419,54 @@ def get_rainfall_event(event_id: int, db: Session = Depends(get_db)):
     event = db.query(RainfallEvent).filter(RainfallEvent.id == event_id).first()
     if not event:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evento de lluvia no encontrado")
-    return event
+    return _event_to_out(event)
+
+
+@router.put(
+    "/events/{event_id}",
+    response_model=RainfallEventOut,
+    dependencies=[Depends(require_roles(RoleEnum.ADMIN, RoleEnum.TECHNICIAN))],
+    summary="Actualizar evento de lluvia",
+)
+def update_rainfall_event(
+    event_id: int,
+    event_in: RainfallEventUpdate,
+    db: Session = Depends(get_db),
+):
+    event = db.query(RainfallEvent).filter(RainfallEvent.id == event_id).first()
+    if not event:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Evento de lluvia no encontrado")
+
+    if event_in.station_id is not None:
+        station = db.query(WeatherStation).filter(WeatherStation.id == event_in.station_id).first()
+        if not station:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Estación no encontrada")
+        event.station_id = event_in.station_id
+    if event_in.parcel_id is not None:
+        parcel = db.query(Parcel).filter(Parcel.id == event_in.parcel_id).first()
+        if not parcel:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Parcela no encontrada")
+        event.parcel_id = event_in.parcel_id
+    if event_in.recorded_at is not None:
+        event.recorded_at = event_in.recorded_at
+    if event_in.ended_at is not None:
+        event.ended_at = event_in.ended_at
+    if event_in.precipitation_mm is not None:
+        event.precipitation_mm = event_in.precipitation_mm
+    if event_in.intensity_mm_h is not None:
+        event.intensity_mm_h = event_in.intensity_mm_h
+    if event_in.duration_min is not None:
+        event.duration_min = event_in.duration_min
+    elif event.ended_at is not None and event.recorded_at is not None:
+        event.duration_min = max(0.0, (event.ended_at - event.recorded_at).total_seconds() / 60.0)
+    if event_in.scenario_tag is not None:
+        event.scenario_tag = event_in.scenario_tag
+    if event_in.notes is not None:
+        event.notes = event_in.notes
+
+    db.commit()
+    db.refresh(event)
+    return _event_to_out(event)
 
 
 @router.delete(

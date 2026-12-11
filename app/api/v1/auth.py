@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from fastapi.security import OAuth2PasswordRequestForm
@@ -41,6 +43,9 @@ def _authenticate_user(db: Session, email: str, password: str) -> User:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="La cuenta de usuario está desactivada",
         )
+    user.last_login = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(user)
     return user
 
 
@@ -67,6 +72,12 @@ def login_oauth2(
     """Endpoint compatible con OAuth2PasswordRequestForm para el botón Authorize de Swagger."""
     user = _authenticate_user(db, form_data.username, form_data.password)
     return _build_token_response(user)
+
+
+@router.post("/logout", summary="Cerrar sesión (stateless JWT)")
+def logout():
+    """Confirmación de cierre de sesión para el cliente frontend."""
+    return {"message": "Sesión cerrada correctamente"}
 
 
 @router.get("/me", response_model=UserOut, summary="Perfil del usuario autenticado")
@@ -125,11 +136,13 @@ def create_user(user_in: UserCreate, db: Session = Depends(get_db)):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Ya existe un usuario registrado con ese correo electrónico",
         )
+    raw_password = user_in.password or "Temporal123!"
     user = User(
         email=user_in.email,
         full_name=user_in.full_name,
-        hashed_password=get_password_hash(user_in.password),
+        hashed_password=get_password_hash(raw_password),
         role=user_in.role,
+        department=user_in.department,
         is_active=True,
     )
     db.add(user)
@@ -165,6 +178,8 @@ def update_user(
         user.full_name = user_in.full_name
     if user_in.role is not None:
         user.role = user_in.role
+    if user_in.department is not None:
+        user.department = user_in.department
     if user_in.is_active is not None:
         user.is_active = user_in.is_active
 
@@ -251,6 +266,35 @@ def trigger_backup(db: Session = Depends(get_db)):
 def get_backups():
     """RF-11: Historial de respaldos generados."""
     return list_backups()
+
+
+@router.get(
+    "/audit-simulations",
+    dependencies=[Depends(require_roles(RoleEnum.ADMIN))],
+    summary="Auditoría de simulaciones ejecutadas (Solo Administrador)",
+)
+def list_simulation_audits(db: Session = Depends(get_db)):
+    """RF-11: Registro de auditoría de simulaciones ejecutadas."""
+    from app.models.simulation import Simulation
+
+    sims = db.query(Simulation).order_by(Simulation.created_at.desc()).limit(200).all()
+    return [
+        {
+            "id": str(s.id),
+            "parcelId": str(s.parcel_id),
+            "parcelName": s.parcel.name if s.parcel else f"Parcela #{s.parcel_id}",
+            "analystName": s.executed_by.full_name if s.executed_by else "Sistema / Analista",
+            "executedAt": s.created_at.isoformat() if s.created_at else "",
+            "method": s.method or "SCS-CN",
+            "rainfallMm": s.precipitation_mm,
+            "durationHours": s.duration_h or 1.0,
+            "runoffVolumeM3": s.runoff_volume_m3,
+            "peakDischargeM3s": s.peak_flow_m3_s,
+            "computeDurationSec": 0.4,
+            "provenance": "estimated",
+        }
+        for s in sims
+    ]
 
 
 @router.get(

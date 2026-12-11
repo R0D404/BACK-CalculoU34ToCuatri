@@ -30,9 +30,20 @@ async def _scheduled_backup_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     try:
-        init_db()
-    except Exception as exc:
-        logger.warning("No se pudo inicializar la BD en startup (¿PostgreSQL apagado?): %s", exc)
+        from sqlalchemy import text
+
+        db = SessionLocal()
+        try:
+            has_users = db.execute(text("SELECT 1 FROM users LIMIT 1")).first()
+        finally:
+            db.close()
+        if not has_users:
+            init_db()
+    except Exception:
+        try:
+            init_db()
+        except Exception as exc:
+            logger.warning("No se pudo inicializar la BD en startup (¿PostgreSQL apagado?): %s", exc)
 
     backup_task = None
     if settings.ENABLE_SCHEDULED_BACKUPS:

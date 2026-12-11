@@ -16,8 +16,13 @@ logger = logging.getLogger(__name__)
 
 def _ensure_backup_dir() -> Path:
     backup_path = Path(settings.BACKUP_DIR)
-    backup_path.mkdir(parents=True, exist_ok=True)
-    return backup_path
+    try:
+        backup_path.mkdir(parents=True, exist_ok=True)
+        return backup_path
+    except OSError:
+        fallback = Path("/tmp/backups")
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
 
 
 def run_database_backup(db: Session) -> dict:

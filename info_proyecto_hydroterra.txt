@@ -1,0 +1,159 @@
+================================================================================
+INFORMACIÓN GENERAL DEL PROYECTO — HYDROTERRA
+================================================================================
+
+Nombre del Proyecto:
+  Plataforma Web para el Análisis del Escurrimiento Superficial del Agua de
+  Lluvia en Terrenos Agrícolas (HydroTerra)
+
+Institución:
+  Universidad Politécnica de Chiapas
+Carrera:
+  Ingeniería en Tecnologías de la Información e Innovación Digital
+Fecha:
+  06/12/2026
+
+Integrantes y Matrículas:
+  - Rodrigo González Morales — 253696
+  - Kamila Selvas Gutiérrez — 253456
+  - Ivanna Muños Hernández — 253423
+
+Repositorios (GitHub):
+  - Backend:  https://github.com/R0D404/BACK-CalculoU34ToCuatri
+  - Frontend: https://github.com/kamila-selvas/HydroTerra/tree/feat/dev3-terrain3d
+
+================================================================================
+1. DESCRIPCIÓN DEL PROBLEMA Y SOLUCIÓN
+================================================================================
+En regiones agrícolas con alta variabilidad pluvial (como Chiapas), la
+evaluación del escurrimiento superficial provocado por lluvias suele hacerse
+con cálculos manuales aislados, hojas de cálculo desconectadas o inspecciones
+empíricas sin soporte geoespacial.
+
+HydroTerra es una aplicación web integral bajo arquitectura cliente-servidor
+desacoplada que centraliza la delimitación geográfica de parcelas en 2D y 3D,
+el registro de suelos, cultivos y lluvias, la simulación hidrológica (SCS-CN y
+Método Racional), la detección de riesgos de inundación/erosión y colindantes,
+la comparativa multi-escenario y la exportación de reportes técnicos (PDF y Excel).
+
+================================================================================
+2. ARQUITECTURA Y STACK TECNOLÓGICO
+================================================================================
+Backend (Python 3.11+ / 3.12):
+  - Framework Web: FastAPI (>=0.115.0), Uvicorn, Pydantic v2 (pydantic[email],
+    pydantic-settings)
+  - Base de Datos y Espacial: PostgreSQL 16+ (probado en 18.7 local y 16 en EC2)
+    con extensión PostGIS (3.6 local / 3.4 EC2), SQLAlchemy (>=2.0.30),
+    GeoAlchemy2 (>=0.15.0), psycopg2-binary, Alembic
+  - Autenticación y Seguridad: JWT (python-jose[cryptography]), passlib[bcrypt]
+    con bcrypt==4.0.1, python-multipart
+  - Motores Hidrológicos y GIS: NumPy, Rasterio, GeoPandas, PySheds, Pandas,
+    OpenPyXL, Matplotlib, WeasyPrint
+  - Pruebas: Pytest, HTTPX
+
+Frontend (TypeScript / React):
+  - Core: Vite 5.4, React 18.3, TypeScript 5.6, Tailwind CSS 3.4, Shadcn/Radix UI
+  - Cartografía 2D: MapLibre GL JS 4.7, Mapbox GL Draw 1.4, Turf.js 7.1
+  - Topografía 3D: Three.js 0.169, @react-three/fiber 8.18, @react-three/drei 9.122
+  - Estado y Datos: Zustand 4.5, TanStack Query 5.59, TanStack Table 8.21,
+    Recharts 3.11, React Hook Form + Zod
+  - Exportación y Pruebas: jsPDF, html2canvas, Vitest, Playwright
+
+================================================================================
+3. ROLES Y CONTROL DE ACCESO (RBAC)
+================================================================================
+1. Administrador (admin):
+   Gestión total de usuarios, contraseñas, roles y estados, supervisión global
+   de parcelas, auditoría de simulaciones y respaldos de base de datos.
+2. Técnico Agrícola (technician / agricultural_technician):
+   Registro, edición e importación de parcelas 2D, captura de suelos, texturas,
+   infiltración, cultivos, prácticas agrícolas y estaciones/eventos de lluvia.
+3. Analista Hidrológico (analyst / hydrological_analyst):
+   Carga y recorte de modelos DEM, visor 3D, cálculo de pendientes y rutas de
+   flujo, simulaciones SCS-CN / Racional y mapas de riesgo.
+4. Productor Agrícola (producer / agricultural_producer):
+   Consulta interactiva en 2D y 3D de sus terrenos asignados (owner_id),
+   identificación de zonas de inundación/erosión, comparativas y reportes.
+5. Usuario de Consulta (viewer / consultation_user):
+   Visualización en modo lectura de mapas, indicadores, comparativas y descarga
+   de reportes PDF/Excel.
+
+================================================================================
+4. REQUISITOS FUNCIONALES CUBIERTOS
+================================================================================
+- RF-01: Gestión y delimitación de parcelas (dibujo 2D, importación
+         GeoJSON/CSV/Excel, cálculo ST_Area en hectáreas, historial).
+- RF-02: Topografía y Terreno 3D (importación DEM, recorte con Rasterio, malla
+         3D 128x128 sincronizada con mapa 2D).
+- RF-03: Suelos, cultivos y prácticas (estimación de CN en [30, 100] y coef. C).
+- RF-04: Estaciones y lluvias (CRUD espacial POINT EPSG:4326, captura manual e
+         importación masiva CSV/Excel con Pandas/OpenPyXL).
+- RF-05: Análisis topográfico y flujo (relleno de depresiones, pendientes,
+         dirección y acumulación de flujo con PySheds).
+- RF-06: Simulación hidrológica (SCS-CN y Método Racional).
+- RF-07: Mapas hidrológicos temáticos (capas raster PNG + BBox y GeoJSON).
+- RF-08: Riesgos y colindancia (inundación, erosión hídrica, puntos de
+         desbordamiento y detección de colindantes con ST_Intersects).
+- RF-09: Comparativas multi-escenario (por intensidad, fechas y periodos).
+- RF-10: Reportes técnicos exportables en PDF y Excel (.xlsx).
+- RF-11: Administración, seguridad JWT, auditoría y respaldos de BD.
+
+================================================================================
+5. ESTRUCTURA DE CARPETAS
+================================================================================
+Backend (/home/rod404/calculo4to}/app/):
+  - main.py                 Punto de entrada FastAPI, CORS, lifespan (init_db) y /health
+  - core/config.py          Variables de entorno (Pydantic Settings)
+  - core/database.py        Conexión SQLAlchemy, PostGIS y migración inicial
+  - core/security.py        JWT, hashing bcrypt y require_roles (RoleEnum)
+  - core/backup.py          Respaldos de base de datos
+  - models/                 user.py, parcel.py, rainfall.py, simulation.py
+  - schemas/                Contratos Pydantic v2 (con trazabilidad measured/modeled)
+  - api/v1/                 router.py, auth.py, parcels.py, rainfall.py,
+                            simulations.py, comparison.py, reports.py
+  - engines/                scs_cn_model.py, rational_model.py, dem_processor.py,
+                            pysheds_engine.py, risk_classifier.py
+  - services/               simulation_service.py, report_service.py
+  - tests/                  test_dev1.py, test_dev2_engines.py, test_health.py
+
+Frontend (/home/rod404/HydroTerra/frontend/src/):
+  - app/                    router.tsx, App.tsx
+  - shared/                 apiClient.ts, useAuthStore.ts, AppLayout.tsx,
+                            geometry.ts, fileImport.ts, componentes UI
+  - features/               auth/, admin/, parcels/, rainfall/, terrain3d/,
+                            hydrology/, comparison/, reports/
+
+================================================================================
+6. FORMULACIÓN MATEMÁTICA Y ESPACIAL
+================================================================================
+Modelo SCS-CN (app/engines/scs_cn_model.py):
+  - Retención potencial máxima: S = (25400 / CN) - 254   (CN en [30, 100])
+  - Abstracción inicial:        Ia = 0.2 * S
+  - Escurrimiento directo:      Q = (P - Ia)^2 / (P - Ia + S)  si P > Ia; 0 si P <= Ia
+
+Método Racional (app/engines/rational_model.py):
+  - Caudal pico: Qp = (C * I * A) / 360   (C: coef. escorrentía, I: mm/h, A: ha -> m3/s)
+
+PostGIS (SRID 4326 - WGS84):
+  - ST_IsValid:    Validación topológica de polígonos
+  - ST_Area:       Superficie geodésica en hectáreas
+  - ST_Centroid:   Centroide de parcela
+  - ST_Intersects / ST_Touches / ST_Overlaps: Detección de parcelas colindantes
+  - ST_X / ST_Y:   Coordenadas de estaciones meteorológicas (POINT)
+
+================================================================================
+7. PRUEBAS Y DESPLIEGUE
+================================================================================
+Pruebas Verificadas:
+  - Backend (pytest):  11/11 pruebas aprobadas
+  - Frontend (vitest): 21/21 pruebas aprobadas (build Vite: 3,473 módulos)
+
+Ejecución Local:
+  - Backend:  http://localhost:8000  (Swagger: http://localhost:8000/docs)
+  - Frontend: http://localhost:5173
+  - Admin semilla: admin@gmail.com / admin1234
+
+Despliegue en AWS EC2 (Ubuntu + PostGIS):
+  - IP Elástica: 52.86.185.190
+  - Swagger AWS: http://52.86.185.190:8000/docs
+================================================================================

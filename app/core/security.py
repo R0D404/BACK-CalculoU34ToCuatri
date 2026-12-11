@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.core.database import get_db
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/token")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/token", auto_error=False)
 
 
 class RoleEnum(str, Enum):
@@ -61,11 +61,32 @@ def decode_access_token(token: str) -> dict:
 
 
 def get_current_user(
-    token: str = Depends(oauth2_scheme),
+    token: Optional[str] = Depends(oauth2_scheme),
     db: Session = Depends(get_db),
 ):
     """Obtiene el usuario autenticado activo desde la base de datos."""
     from app.models.user import User
+
+    if not token:
+        if settings.ALLOW_OPEN_ACCESS:
+            open_user = (
+                db.query(User)
+                .filter(User.email == settings.FIRST_SUPERUSER_EMAIL, User.is_active.is_(True))
+                .first()
+            )
+            if not open_user:
+                open_user = (
+                    db.query(User)
+                    .filter(User.role == RoleEnum.ADMIN, User.is_active.is_(True))
+                    .first()
+                )
+            if open_user:
+                return open_user
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="No autenticado",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
 
     payload = decode_access_token(token)
     user_id = payload.get("user_id")

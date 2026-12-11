@@ -1,0 +1,17 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+backups/
+data/
+uploads/
+.git/
+.env
+.env.local
+.env.*.tmp
+*.zip
+*.pdf
+*.xlsx
+*.tif
+*.tiff

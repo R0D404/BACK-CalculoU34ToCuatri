@@ -4,13 +4,7 @@ import base64
 import io
 from typing import Any
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-from openpyxl import Workbook
-from openpyxl.styles import Font
 from sqlalchemy.orm import Session
-from weasyprint import HTML
 
 from app.models.parcel import Parcel
 from app.models.simulation import Simulation
@@ -65,6 +59,10 @@ def compare_parcel_scenarios(
 
 def _render_comparison_chart_b64(scenarios: list[dict[str, Any]]) -> str:
     """Genera gráfica de barras de escurrimiento por escenario en base64 PNG."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
     labels = [f"Sim #{s['simulation_id']}\n({s['precipitation_mm']} mm)" for s in scenarios]
     values = [s["runoff_depth_mm"] for s in scenarios]
 
@@ -83,6 +81,8 @@ def _render_comparison_chart_b64(scenarios: list[dict[str, Any]]) -> str:
 
 def generate_pdf_report(db: Session, parcel_id: int, simulation_ids: list[int]) -> bytes:
     """Genera reporte técnico PDF con WeasyPrint y Matplotlib."""
+    from weasyprint import HTML
+
     comparison = compare_parcel_scenarios(db, parcel_id, simulation_ids)
     chart_b64 = _render_comparison_chart_b64(comparison["scenarios"])
 
@@ -136,6 +136,9 @@ def generate_pdf_report(db: Session, parcel_id: int, simulation_ids: list[int]) 
 
 def generate_excel_report(db: Session, parcel_id: int, simulation_ids: list[int]) -> bytes:
     """Genera reporte técnico Excel con OpenPyXL."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+
     comparison = compare_parcel_scenarios(db, parcel_id, simulation_ids)
 
     wb = Workbook()

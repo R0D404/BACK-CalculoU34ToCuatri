@@ -6,7 +6,13 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-engine = create_engine(settings.DATABASE_URL, pool_pre_ping=True)
+_db_url = settings.DATABASE_URL
+if _db_url.startswith("postgres://"):
+    _db_url = _db_url.replace("postgres://", "postgresql+psycopg2://", 1)
+elif _db_url.startswith("postgresql://"):
+    _db_url = _db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
+
+engine = create_engine(_db_url, pool_pre_ping=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 Base = declarative_base()
@@ -22,8 +28,7 @@ def get_db():
 
 
 def init_db() -> None:
-    """Inicializa extensión PostGIS, tablas y usuario administrador semilla."""
-    # Importar modelos para registrarlos en Base.metadata
+    """Inicializa extensión PostGIS, tablas, columnas nuevas y usuario administrador semilla."""
     import app.models  # noqa: F401
     from app.core.security import RoleEnum, get_password_hash
     from app.models.user import User
@@ -33,6 +38,20 @@ def init_db() -> None:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
 
     Base.metadata.create_all(bind=engine)
+
+    # Asegurar columnas agregadas si las tablas ya existían
+    if engine.dialect.name == "postgresql":
+        alter_statements = [
+            "ALTER TABLE parcels ADD COLUMN IF NOT EXISTS provenance VARCHAR(30) DEFAULT 'measured'",
+            "ALTER TABLE simulations ADD COLUMN IF NOT EXISTS executed_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+            "ALTER TABLE simulations ADD COLUMN IF NOT EXISTS method VARCHAR(50) DEFAULT 'SCS-CN'",
+            "ALTER TABLE simulations ADD COLUMN IF NOT EXISTS runoff_coeff_c DOUBLE PRECISION",
+            "ALTER TABLE simulations ADD COLUMN IF NOT EXISTS intensity_mm_h DOUBLE PRECISION",
+            "ALTER TABLE simulations ADD COLUMN IF NOT EXISTS duration_h DOUBLE PRECISION",
+        ]
+        with engine.begin() as conn:
+            for stmt in alter_statements:
+                conn.execute(text(stmt))
 
     db: Session = SessionLocal()
     try:
